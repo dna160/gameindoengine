@@ -15,7 +15,7 @@ RSS Feeds → Scout → Researcher → Copywriter → Editor → WordPress / Das
 | Agent | Role |
 |-------|------|
 | **Scout** | Concurrent RSS ingestion, freshness sort, anti-dominance shuffle, parallel LLM triage into 5 pillar buckets. Retries until 10 candidates per pillar are found. Persists empirical feed memory to improve prioritisation each run. |
-| **Researcher** | Topic deep-evaluation, source URL crawling for full article content, fact extraction, image sourcing (SERPER + Grok vision). |
+| **Researcher** | Topic deep-evaluation, source URL crawling for full article content, fact extraction, image sourcing (SERPER + HTTP reachability check). |
 | **Copywriter** | Writes 300–400 word articles in Bahasa Indonesia with pillar-appropriate tone, intelligent image placement, mandatory CTA, and Translation Notes-based romanisation. |
 | **Editor-in-Chief** | HTTP HEAD image pre-check, full editorial review (headline, word count, writing quality, UU ITE), revision routing, 3-strike UNSALVAGEABLE rule. |
 
@@ -130,14 +130,14 @@ Editor Review
 | Layer | Technology |
 |-------|-----------|
 | Backend | Node.js + Express + TypeScript |
-| ORM / DB | Prisma + SQLite |
+| ORM / DB | Prisma + PostgreSQL |
 | Frontend | React + Vite + TypeScript + Tailwind CSS |
-| LLM | xAI Grok-4-1-fast-reasoning (OpenAI-compatible API) |
+| LLM | Local `google/gemma-4-e4b` via LM Studio (OpenAI-compatible API) |
 | Image search | SERPER Google Search API |
 | Web crawling | Native `fetch` + HTML stripping (no external dependency) |
 | CMS | WordPress REST API v2 + Application Passwords |
 | RSS parsing | `rss-parser` npm package |
-| Rate limiting | In-process sliding window (900 RPM) |
+| Rate limiting | In-process concurrency gate (`LLM_MAX_CONCURRENCY`, default 1) |
 
 ---
 
@@ -145,7 +145,8 @@ Editor Review
 
 - Node.js 18+
 - npm 9+
-- xAI API key — [console.x.ai](https://console.x.ai)
+- [LM Studio](https://lmstudio.ai) with `google/gemma-4-e4b` downloaded and its server running on port 1234
+- PostgreSQL 14+ running locally
 - SERPER API key — [serper.dev](https://serper.dev)
 - WordPress site with Application Passwords enabled (optional)
 
@@ -168,7 +169,14 @@ cp backend/.env.example backend/.env
 Edit `backend/.env`:
 
 ```env
-XAI_API_KEY=your_xai_api_key_here
+# Local LLM served by LM Studio — no API key, no network egress
+LLM_BASE_URL=http://127.0.0.1:1234/v1
+LLM_MODEL=google/gemma-4-e4b
+LLM_API_KEY=lm-studio
+LLM_MAX_CONCURRENCY=1      # a local model is served serially
+LLM_TIMEOUT_MS=600000      # local generation is slow
+LLM_MAX_TOKENS=8192        # output cap; loaded context window is 64k
+
 SERPER_API_KEY=your_serper_api_key_here
 
 # Optional — leave blank to skip auto-publishing
@@ -176,8 +184,16 @@ WP_BASE_URL=https://your-wordpress-site.com
 WP_USERNAME=your_wp_username
 WP_APP_PASSWORD=xxxx xxxx xxxx xxxx xxxx xxxx
 
-DATABASE_URL="file:./dev.db"
+DATABASE_URL="postgresql://postgres:PASSWORD@127.0.0.1:5432/gameindo"
 PORT=3001
+```
+
+`LLM_BASE_URL` accepts any OpenAI-compatible `/chat/completions` endpoint (Ollama, vLLM, or a hosted provider), so switching providers is a two-line change.
+
+Verify the model is reachable before starting the app:
+
+```bash
+cd backend && npm run llm:test
 ```
 
 **WordPress Application Password**: In WP admin → Users → Edit Profile → Application Passwords → Add New.
@@ -255,7 +271,7 @@ PIPELINE_CRON_SCHEDULE="0 */2 * * *"
 │       │   ├── copywriter.ts      # Agent 3: Indonesian article writing
 │       │   └── editor.ts          # Agent 4: Editorial review + routing
 │       ├── services/
-│       │   ├── llm.ts             # Grok client + rate limiter
+│       │   ├── llm.ts             # OpenAI-compatible client + concurrency gate
 │       │   ├── rss.ts             # RSS feed parsing + Mastodon proxy support
 │       │   ├── crawler.ts         # URL crawl → plain text extraction
 │       │   ├── serper.ts          # Image search
@@ -281,7 +297,9 @@ PIPELINE_CRON_SCHEDULE="0 */2 * * *"
 
 **Backend fails to start** — Check `backend/.env` exists and `DATABASE_URL` is set.
 
-**"XAI_API_KEY environment variable is required"** — Set your xAI API key in `backend/.env`.
+**"LLM request to … failed"** — LM Studio's server is not running. Open LM Studio → Developer tab → Start Server (port 1234) and confirm `google/gemma-4-e4b` shows as loaded. Verify with `curl http://127.0.0.1:1234/v1/models`.
+
+**Pipeline is very slow** — expected. A local 4-bit model answers one request at a time, where the hosted API answered 20 in parallel. Raise `LLM_MAX_CONCURRENCY` to 2–3 if the GPU has spare VRAM, or point `LLM_BASE_URL` back at a hosted endpoint.
 
 **WordPress publish fails** — Verify `WP_BASE_URL`, `WP_USERNAME`, `WP_APP_PASSWORD`. User must have Editor or Administrator role. Application Passwords require WordPress 5.6+. Note: either `WP_BASE_URL` or `WP_URL` is accepted.
 
